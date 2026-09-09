@@ -21,6 +21,7 @@ export type CompletedTrip = {
   gross: number;
   durationMs: number;
   points: GpsPoint[];
+  gpsPointCount?: number;
   note?: string;
 };
 
@@ -32,6 +33,7 @@ export type ActiveTrip = {
   lastPausedAt?: number;
   miles: number;
   points: GpsPoint[];
+  gpsPointCount?: number;
 };
 
 export type RoadPaceSettings = {
@@ -39,6 +41,7 @@ export type RoadPaceSettings = {
   dailyGoalMiles: number;
   weeklyGoalMiles: number;
   maxAccuracyMeters: number;
+  minSpeedMph: number;
   maxSpeedMph: number;
 };
 

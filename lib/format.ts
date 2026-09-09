@@ -1,8 +1,10 @@
 export function formatMoney(value: number): string {
+  const showCents = !Number.isInteger(value);
   return new Intl.NumberFormat("en-US", {
     style: "currency",
     currency: "USD",
-    maximumFractionDigits: 0
+    minimumFractionDigits: showCents ? 2 : 0,
+    maximumFractionDigits: 2
   }).format(value || 0);
 }
 

@@ -2,9 +2,9 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getBestDay, getMonthProjection, getRoadPaceTotals, getWeekPace, getYearProjection } from "../lib/analytics";
-import { DEFAULT_SETTINGS } from "../lib/constants";
+import { DEFAULT_SETTINGS, MAX_ACTIVE_GPS_POINTS } from "../lib/constants";
 import { formatDateTime, formatDecimal, formatDuration, formatMiles, formatMoney, formatShortDate } from "../lib/format";
-import { haversineMiles, milesPerHour, sumPointMiles } from "../lib/geo";
+import { evaluateGpsSegment } from "../lib/geo";
 import { exportRoadPaceJson, loadActiveTrip, loadSettings, loadTrips, saveActiveTrip, saveSettings, saveTrips } from "../lib/storage";
 import type { ActiveTrip, CompletedTrip, GpsPoint, RoadPaceSettings } from "../lib/types";
 
@@ -76,10 +76,15 @@ export default function RoadPacePage() {
   const [gpsStatus, setGpsStatus] = useState("GPS idle");
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [wakeLockStatus, setWakeLockStatus] = useState("off");
+  const [storageStatus, setStorageStatus] = useState("Checking saved records...");
   const [now, setNow] = useState(Date.now());
 
   const watchIdRef = useRef<number | null>(null);
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
+
+  function reportStorageFailure() {
+    window.queueMicrotask(() => setStorageStatus("Storage full or blocked — export a backup now"));
+  }
 
   useEffect(() => {
     setSettings(loadSettings());
@@ -92,6 +97,10 @@ export default function RoadPacePage() {
       setActiveTrip(restoredActiveTrip);
     }
     setHydrated(true);
+    setStorageStatus("Records saved on this device");
+    if (navigator.storage?.persist) {
+      void navigator.storage.persist();
+    }
   }, []);
 
   useEffect(() => {
@@ -101,17 +110,17 @@ export default function RoadPacePage() {
 
   useEffect(() => {
     if (!hydrated) return;
-    saveSettings(settings);
+    if (!saveSettings(settings)) setStorageStatus("Storage full or blocked — export a backup now");
   }, [hydrated, settings]);
 
   useEffect(() => {
     if (!hydrated) return;
-    saveTrips(trips);
+    if (!saveTrips(trips)) setStorageStatus("Storage full or blocked — export a backup now");
   }, [hydrated, trips]);
 
   useEffect(() => {
     if (!hydrated) return;
-    saveActiveTrip(activeTrip);
+    if (!saveActiveTrip(activeTrip)) setStorageStatus("Storage full or blocked — export a backup now");
   }, [hydrated, activeTrip]);
 
   async function requestWakeLock() {
@@ -168,21 +177,6 @@ export default function RoadPacePage() {
       const accuracy = Number.isFinite(position.coords.accuracy) ? position.coords.accuracy : null;
       const timestamp = position.timestamp || Date.now();
       const previous = current.points[current.points.length - 1];
-
-      if (previous && accuracy !== null && accuracy > settings.maxAccuracyMeters) {
-        return current;
-      }
-
-      let distanceFromPreviousMiles = 0;
-      if (previous) {
-        distanceFromPreviousMiles = haversineMiles(previous, { lat, lng });
-        const elapsedMs = timestamp - previous.timestamp;
-        const mph = milesPerHour(distanceFromPreviousMiles, elapsedMs);
-
-        if (mph > settings.maxSpeedMph) return current;
-        if (distanceFromPreviousMiles < 0.002 && elapsedMs < 30000) return current;
-      }
-
       const point: GpsPoint = {
         id: createId("point"),
         lat,
@@ -191,15 +185,52 @@ export default function RoadPacePage() {
         speed: position.coords.speed,
         heading: position.coords.heading,
         timestamp,
-        distanceFromPreviousMiles
+        distanceFromPreviousMiles: 0
       };
 
-      const points = [...current.points, point];
-      return {
+      if (accuracy !== null && accuracy > settings.maxAccuracyMeters) {
+        setGpsStatus(`Waiting for stronger GPS (${Math.round(accuracy)}m accuracy)`);
+        return current;
+      }
+
+      let distanceFromPreviousMiles = 0;
+      if (previous) {
+        const result = evaluateGpsSegment(
+          previous,
+          { lat, lng, accuracy, speed: position.coords.speed, timestamp },
+          settings
+        );
+        if (!result.accepted) {
+          // A long gap means the browser was suspended or GPS was paused. Use
+          // the new fix as an anchor without drawing a fake line across the gap.
+          if (result.reason === "timestamp") {
+            const nextTrip = {
+              ...current,
+              points: [point],
+              gpsPointCount: (current.gpsPointCount ?? current.points.length) + 1
+            };
+            if (!saveActiveTrip(nextTrip)) reportStorageFailure();
+            return nextTrip;
+          }
+          if (result.reason === "too-slow" || result.reason === "drift") {
+            setGpsStatus("GPS locked — waiting for driving movement");
+          }
+          return current;
+        }
+        distanceFromPreviousMiles = result.distanceMiles;
+      }
+
+      point.distanceFromPreviousMiles = distanceFromPreviousMiles;
+
+      const points = [...current.points, point].slice(-MAX_ACTIVE_GPS_POINTS);
+      const nextTrip = {
         ...current,
         points,
-        miles: sumPointMiles(points)
+        gpsPointCount: (current.gpsPointCount ?? current.points.length) + 1,
+        miles: current.miles + distanceFromPreviousMiles
       };
+      if (!saveActiveTrip(nextTrip)) reportStorageFailure();
+      return nextTrip;
     });
   }
 
@@ -249,10 +280,13 @@ export default function RoadPacePage() {
       status: "running",
       pausedMs: 0,
       miles: 0,
-      points: []
+      points: [],
+      gpsPointCount: 0
     };
 
+    const saved = saveActiveTrip(trip);
     setActiveTrip(trip);
+    setStorageStatus(saved ? "Live trip is being saved on this device" : "Storage full or blocked — export a backup now");
     setGpsError(null);
     setGpsStatus("Starting trip");
     void startGpsWatch();
@@ -262,7 +296,9 @@ export default function RoadPacePage() {
     if (!activeTrip || activeTrip.status !== "running") return;
     stopGpsWatch();
     void releaseWakeLock();
-    setActiveTrip({ ...activeTrip, status: "paused", lastPausedAt: Date.now() });
+    const pausedTrip = { ...activeTrip, status: "paused" as const, lastPausedAt: Date.now(), points: [] };
+    setActiveTrip(pausedTrip);
+    if (!saveActiveTrip(pausedTrip)) setStorageStatus("Storage full or blocked — export a backup now");
     setGpsStatus("Paused");
   }
 
@@ -270,7 +306,9 @@ export default function RoadPacePage() {
     if (!activeTrip || activeTrip.status !== "paused") return;
     const resumeAt = Date.now();
     const pausedMs = activeTrip.pausedMs + (activeTrip.lastPausedAt ? resumeAt - activeTrip.lastPausedAt : 0);
-    setActiveTrip({ ...activeTrip, status: "running", pausedMs, lastPausedAt: undefined });
+    const resumedTrip = { ...activeTrip, status: "running" as const, pausedMs, lastPausedAt: undefined, points: [] };
+    setActiveTrip(resumedTrip);
+    if (!saveActiveTrip(resumedTrip)) setStorageStatus("Storage full or blocked — export a backup now");
     setGpsStatus("Resuming GPS");
     void startGpsWatch();
   }
@@ -288,21 +326,33 @@ export default function RoadPacePage() {
       gross: activeTrip.miles * settings.payPerMile,
       durationMs,
       points: activeTrip.points,
-      note: activeTrip.points.length === 0 ? "No GPS points captured" : undefined
+      gpsPointCount: activeTrip.gpsPointCount ?? activeTrip.points.length,
+      note: (activeTrip.gpsPointCount ?? activeTrip.points.length) === 0 ? "No GPS points captured" : undefined
     };
+
+    // Completed records only need their totals. Persist synchronously before
+    // clearing the active trip so an immediate tab close cannot lose the run.
+    completed.points = [];
+    const nextTrips = [completed, ...trips].sort((a, b) => b.endedAt - a.endedAt);
+    const tripSaved = saveTrips(nextTrips);
+    const activeCleared = saveActiveTrip(null);
 
     stopGpsWatch();
     void releaseWakeLock();
-    setTrips((current) => [completed, ...current].sort((a, b) => b.endedAt - a.endedAt));
+    setTrips(nextTrips);
     setActiveTrip(null);
-    setGpsStatus("Trip saved");
+    setGpsStatus(tripSaved && activeCleared ? "Trip saved" : "Trip ended — save failed");
+    setStorageStatus(tripSaved && activeCleared ? "Trip saved on this device" : "Storage full or blocked — export a backup now");
   }
 
   function addManualTrip() {
     const miles = Math.max(0, toNumber(manualMiles, 0));
     if (miles <= 0) return;
     const trip = makeManualTrip(miles, settings.payPerMile, manualNote);
-    setTrips((current) => [trip, ...current].sort((a, b) => b.endedAt - a.endedAt));
+    const nextTrips = [trip, ...trips].sort((a, b) => b.endedAt - a.endedAt);
+    const saved = saveTrips(nextTrips);
+    setTrips(nextTrips);
+    setStorageStatus(saved ? "Manual trip saved on this device" : "Storage full or blocked — export a backup now");
     setManualMiles("");
     setManualNote("");
   }
@@ -399,7 +449,7 @@ export default function RoadPacePage() {
               <SmallStat label="Active miles" value={`${formatMiles(activeTrip?.miles ?? 0)} mi`} />
               <SmallStat label="Active gross" value={formatMoney(activeGross)} />
               <SmallStat label="Drive time" value={formatDuration(activeDurationMs)} />
-              <SmallStat label="GPS points" value={String(activeTrip?.points.length ?? 0)} />
+              <SmallStat label="GPS points" value={String(activeTrip?.gpsPointCount ?? activeTrip?.points.length ?? 0)} />
             </div>
 
             <div className="status-box">
@@ -410,6 +460,7 @@ export default function RoadPacePage() {
               <p>
                 Wake lock: {wakeLockStatus}. {lastPoint ? `Last accuracy: ${Math.round(lastPoint.accuracy ?? 0)}m.` : "No point captured yet."}
               </p>
+              <p>{storageStatus}</p>
               {gpsError && <p className="error-copy">{gpsError}</p>}
             </div>
           </section>
@@ -559,6 +610,14 @@ export default function RoadPacePage() {
                   inputMode="decimal"
                   value={settings.maxSpeedMph}
                   onChange={(event) => setSettings({ ...settings, maxSpeedMph: toNumber(event.target.value, settings.maxSpeedMph) })}
+                />
+              </label>
+              <label>
+                Minimum driving speed mph
+                <input
+                  inputMode="decimal"
+                  value={settings.minSpeedMph}
+                  onChange={(event) => setSettings({ ...settings, minSpeedMph: toNumber(event.target.value, settings.minSpeedMph) })}
                 />
               </label>
             </div>

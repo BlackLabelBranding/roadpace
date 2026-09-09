@@ -11,7 +11,9 @@ Built for the first V1 goal: open it on your phone, tap **Start**, drive, tap **
 - Pay default: $0.80 per mile
 - Weekly goal default: 3,750 miles / $3,000 gross
 - Manual mileage backup entry
-- Trip history saved in browser local storage
+- Compact trip history saved immediately in browser local storage
+- Driving-grade GPS filtering for weak fixes, walking, drift, stale points, and impossible jumps
+- Visible on-device save confirmation and storage-failure warnings
 - Today, week, month, year totals
 - Projected week, month, and year gross
 - Export JSON backup
@@ -19,7 +21,7 @@ Built for the first V1 goal: open it on your phone, tap **Start**, drive, tap **
 
 ## Important GPS note
 
-This is a web app. It uses the browser Geolocation API while the app is open. For more reliable tracking, keep the phone mounted, allow location permission, and avoid locking the phone during live trips. A native iPhone/Android app is the later upgrade for true background GPS.
+This is a web app. It uses the browser Geolocation API while the app is open. For more reliable tracking, keep the phone mounted, allow precise location, and avoid locking the phone during live trips. Completed records are saved on that device/browser; they do not sync to a different phone or browser. Use **Export JSON** for backups. A native iPhone/Android app is the later upgrade for true background GPS.
 
 ## Run locally
 

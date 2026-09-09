@@ -1,5 +1,5 @@
-import { DEFAULT_SETTINGS, STORAGE_KEYS } from "./constants";
-import type { ActiveTrip, CompletedTrip, RoadPaceSettings } from "./types";
+import { DEFAULT_SETTINGS, STORAGE_KEYS } from "./constants.ts";
+import type { ActiveTrip, CompletedTrip, RoadPaceSettings } from "./types.ts";
 
 function readJson<T>(key: string, fallback: T): T {
   if (typeof window === "undefined") return fallback;
@@ -12,39 +12,65 @@ function readJson<T>(key: string, fallback: T): T {
   }
 }
 
-function writeJson<T>(key: string, value: T): void {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(key, JSON.stringify(value));
+function writeJson<T>(key: string, value: T): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function loadSettings(): RoadPaceSettings {
   const saved = readJson<Partial<RoadPaceSettings>>(STORAGE_KEYS.settings, {});
+  // V1 shipped with a 200m accuracy limit, which is loose enough to count
+  // indoor GPS wander. The missing speed setting identifies that old shape.
+  if (saved.minSpeedMph === undefined) {
+    return {
+      ...DEFAULT_SETTINGS,
+      ...saved,
+      maxAccuracyMeters: Math.min(saved.maxAccuracyMeters ?? DEFAULT_SETTINGS.maxAccuracyMeters, DEFAULT_SETTINGS.maxAccuracyMeters),
+      minSpeedMph: DEFAULT_SETTINGS.minSpeedMph
+    };
+  }
   return { ...DEFAULT_SETTINGS, ...saved };
 }
 
-export function saveSettings(settings: RoadPaceSettings): void {
-  writeJson(STORAGE_KEYS.settings, settings);
+export function saveSettings(settings: RoadPaceSettings): boolean {
+  return writeJson(STORAGE_KEYS.settings, settings);
 }
 
 export function loadTrips(): CompletedTrip[] {
   return readJson<CompletedTrip[]>(STORAGE_KEYS.trips, []);
 }
 
-export function saveTrips(trips: CompletedTrip[]): void {
-  writeJson(STORAGE_KEYS.trips, trips);
+export function saveTrips(trips: CompletedTrip[]): boolean {
+  // Completed-trip routes are not used by the UI. Store durable summaries so
+  // months of driving records stay comfortably below localStorage quotas.
+  const compactTrips = trips.map((trip) => ({
+    ...trip,
+    gpsPointCount: trip.gpsPointCount ?? trip.points.length,
+    points: []
+  }));
+  return writeJson(STORAGE_KEYS.trips, compactTrips);
 }
 
 export function loadActiveTrip(): ActiveTrip | null {
   return readJson<ActiveTrip | null>(STORAGE_KEYS.activeTrip, null);
 }
 
-export function saveActiveTrip(activeTrip: ActiveTrip | null): void {
-  if (typeof window === "undefined") return;
+export function saveActiveTrip(activeTrip: ActiveTrip | null): boolean {
+  if (typeof window === "undefined") return false;
   if (!activeTrip) {
-    window.localStorage.removeItem(STORAGE_KEYS.activeTrip);
-    return;
+    try {
+      window.localStorage.removeItem(STORAGE_KEYS.activeTrip);
+      return true;
+    } catch {
+      return false;
+    }
   }
-  writeJson(STORAGE_KEYS.activeTrip, activeTrip);
+  return writeJson(STORAGE_KEYS.activeTrip, activeTrip);
 }
 
 export function exportRoadPaceJson(settings: RoadPaceSettings, trips: CompletedTrip[], activeTrip: ActiveTrip | null): void {
