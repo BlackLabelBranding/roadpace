@@ -1,0 +1,23 @@
+{
+  "name": "roadpace",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A paid-by-the-mile trucking scoreboard for tracking daily miles, gross pay, and pace.",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "next": "latest",
+    "react": "latest",
+    "react-dom": "latest"
+  },
+  "devDependencies": {
+    "@types/node": "latest",
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "typescript": "latest"
+  }
+}
