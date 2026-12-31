@@ -6,7 +6,7 @@
   "description": "A paid-by-the-mile trucking scoreboard for tracking daily miles, gross pay, and pace.",
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "node .github/scripts/check-pack.cjs && next build",
     "start": "next start",
     "test": "node --test lib/*.test.ts",
     "typecheck": "tsc --noEmit"
